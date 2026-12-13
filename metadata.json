@@ -1,0 +1,6 @@
+{
+  "name": "FROCKSMOTION",
+  "description": "Editor video dan motion graphics bergaya Remotion x CapCut.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
