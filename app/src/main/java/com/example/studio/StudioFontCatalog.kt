@@ -14,7 +14,8 @@ data class StudioFontStyle(
     val accentStart: Color,
     val accentEnd: Color,
     val letterSpacingSp: Float = 0.6f,
-    val sizeScale: Float = 1f
+    val sizeScale: Float = 1f,
+    @FontRes val fontResId: Int = R.font.syne
 ) {
     val sampleGlyph: String get() = "Text"
 }
@@ -48,7 +49,8 @@ object StudioFontCatalog {
             accentStart = pair.first,
             accentEnd = pair.second,
             letterSpacingSp = letterSpacing,
-            sizeScale = scale
+            sizeScale = scale,
+            fontResId = resId
         )
     }
 

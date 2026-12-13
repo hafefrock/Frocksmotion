@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <queries>
+        <package android:name="com.termux" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -22,6 +26,45 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".mcp.FrocksmotionMcpService"
+            android:enabled="true"
+            android:exported="true"
+            android:label="FROCKSMOTION MCP Connector">
+            <intent-filter>
+                <action android:name="com.hafefrock.mcpbase.MCP_TOOL_SERVICE" />
+            </intent-filter>
+
+            <meta-data
+                android:name="com.hafefrock.mcpbase.connector.ID"
+                android:value="frocksmotion" />
+            <meta-data
+                android:name="com.hafefrock.mcpbase.connector.APP_NAME"
+                android:value="${applicationId}" />
+            <meta-data
+                android:name="com.hafefrock.mcpbase.connector.CONTRACT_VERSION"
+                android:value="1" />
+            <meta-data
+                android:name="com.hafefrock.mcpbase.connector.DISPLAY_NAME"
+                android:value="FROCKSMOTION Studio" />
+            <meta-data
+                android:name="com.hafefrock.mcpbase.connector.CAPABILITIES"
+                android:value="tools,status,tool-list-changed,cancel" />
+            <meta-data
+                android:name="com.hafefrock.mcpbase.connector.REQUIRES_APPROVAL"
+                android:value="true" />
+        </service>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

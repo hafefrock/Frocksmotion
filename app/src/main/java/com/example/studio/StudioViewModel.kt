@@ -1,7 +1,12 @@
 package com.example.studio
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.studio.data.DraftProjectRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,9 +15,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
-class StudioViewModel : ViewModel() {
+class StudioViewModel(
+    private val draftRepository: DraftProjectRepository? = null
+) : ViewModel() {
 
     private val history = mutableListOf(StudioSnapshot())
     private var historyIndex = 0
@@ -21,16 +29,128 @@ class StudioViewModel : ViewModel() {
     private var nextKeyframeSeq = 1
     private var nextEffectSeq = 1
     private var nextEffectKfSeq = 1
+    private var nextOverlaySeq = 1
+    private var nextOverlayKfSeq = 1
+    private var nextAudioSeq = 1
 
     private val _uiState = MutableStateFlow(StudioUiState())
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
 
     private var playbackJob: Job? = null
     private var exportJob: Job? = null
+    private var autoSaveJob: Job? = null
+
+    private val bridgeController = object : StudioBridgeController {
+        override fun readState(): LiveStudioProjectState {
+            val state = _uiState.value
+            val snap = history[historyIndex]
+            return LiveStudioProjectState(
+                projectId = state.currentProjectId,
+                title = state.currentProjectTitle,
+                screen = state.currentScreen,
+                currentTimeMs = state.currentTimeMs,
+                totalDurationMs = computeTotalDurationMs(snap),
+                snapshot = snap,
+                isLiveUiAttached = true
+            )
+        }
+
+        override suspend fun applySnapshot(
+            snapshot: StudioSnapshot,
+            title: String?,
+            asNewProject: Boolean,
+            context: Context?
+        ): BlueprintSummary {
+            val hydrated = StudioLiveBridge.hydrateBuiltInBeats(snapshot, context)
+            val decoded = DecodedAiBlueprint(title = title, snapshot = hydrated)
+            val summary = StudioAiBlueprintKit.summarize(decoded)
+            withContext(Dispatchers.Main.immediate) {
+                applyDecodedSnapshotInternal(
+                    hydratedSnapshot = hydrated,
+                    title = title,
+                    asNewProject = asNewProject
+                )
+            }
+            return summary.copy(title = title ?: _uiState.value.currentProjectTitle)
+        }
+
+        override suspend fun mutateCurrentSnapshot(
+            newTitle: String?,
+            context: Context?,
+            transform: (StudioSnapshot) -> StudioSnapshot
+        ): LiveStudioProjectState {
+            val baseSnapshot = withContext(Dispatchers.Main.immediate) { history[historyIndex] }
+            val transformed = StudioLiveBridge.hydrateBuiltInBeats(transform(baseSnapshot), context)
+            return withContext(Dispatchers.Main.immediate) {
+                pausePlayback()
+                pushSnapshot(transformed)
+                syncStateFromHistory()
+                val updatedTitle = newTitle?.takeIf { it.isNotBlank() } ?: _uiState.value.currentProjectTitle
+                _uiState.update {
+                    it.copy(
+                        currentScreen = AppScreen.STUDIO,
+                        currentProjectTitle = updatedTitle
+                    )
+                }
+                scheduleAutoSave(immediate = true)
+                readState()
+            }
+        }
+
+        override suspend fun openDraft(projectId: String): LiveStudioProjectState? {
+            val repo = draftRepository ?: return null
+            val loaded = repo.loadSnapshot(projectId) ?: return null
+            val (entity, snap) = loaded
+            return withContext(Dispatchers.Main.immediate) {
+                pausePlayback()
+                resetHistory(snap)
+                _uiState.update {
+                    it.copy(
+                        currentScreen = AppScreen.STUDIO,
+                        currentProjectId = entity.id,
+                        currentProjectTitle = entity.title,
+                        currentTimeMs = 0L,
+                        selectedTool = null,
+                        activeTextSubPanel = TextSubPanel.NONE,
+                        activeEffectSubPanel = EffectSubPanel.NONE,
+                        activeAddSubPanel = AddSubPanel.NONE,
+                        activeOverlaySubPanel = OverlaySubPanel.NONE,
+                        activeAudioSubPanel = AudioSubPanel.NONE,
+                        editingTransitionClipId = null,
+                        showRatioSheet = false,
+                        showExportSheet = false,
+                        showAiBridgeSheet = false,
+                        exportState = ExportState.Idle
+                    )
+                }
+                StudioLiveBridge.rememberActiveProjectId(entity.id)
+                readState()
+            }
+        }
+
+        override suspend fun seekTo(timeMs: Long): LiveStudioProjectState {
+            return withContext(Dispatchers.Main.immediate) {
+                scrubTo(timeMs)
+                readState()
+            }
+        }
+    }
+
+    init {
+        StudioLiveBridge.attachController(bridgeController)
+        if (draftRepository != null) {
+            viewModelScope.launch {
+                draftRepository.allDrafts.collect { drafts ->
+                    _uiState.update { it.copy(draftProjects = drafts) }
+                }
+            }
+        }
+    }
 
     fun openStudio(initialRatio: AspectRatioPreset? = null) {
-        if (initialRatio != null && initialRatio != history[historyIndex].aspectRatio) {
-            pushSnapshot(history[historyIndex].copy(aspectRatio = initialRatio))
+        if (initialRatio != null) {
+            createNewDraft(initialRatio)
+            return
         }
         syncStateFromHistory()
         _uiState.update {
@@ -38,14 +158,221 @@ class StudioViewModel : ViewModel() {
         }
     }
 
+    fun createNewDraft(initialRatio: AspectRatioPreset? = null) {
+        pausePlayback()
+        val draftNum = (_uiState.value.draftProjects.size + 1).coerceAtLeast(1)
+        val projectId = "draft_${System.currentTimeMillis()}"
+        val title = "Komposisi ${draftNum.toString().padStart(2, '0')}"
+        val fresh = StudioSnapshot(
+            aspectRatio = initialRatio ?: AspectRatioPreset.LANDSCAPE_16_9
+        )
+        resetHistory(fresh)
+        _uiState.update {
+            it.copy(
+                currentScreen = AppScreen.STUDIO,
+                currentProjectId = projectId,
+                currentProjectTitle = title,
+                currentTimeMs = 0L,
+                selectedTool = null,
+                activeTextSubPanel = TextSubPanel.NONE,
+                activeEffectSubPanel = EffectSubPanel.NONE,
+                activeAddSubPanel = AddSubPanel.NONE,
+                activeOverlaySubPanel = OverlaySubPanel.NONE,
+                activeAudioSubPanel = AudioSubPanel.NONE,
+                editingTransitionClipId = null,
+                showRatioSheet = false,
+                showExportSheet = false,
+                showAiBridgeSheet = false,
+                exportState = ExportState.Idle
+            )
+        }
+        scheduleAutoSave(immediate = true)
+    }
+
+    fun openDraft(projectId: String) {
+        val repo = draftRepository ?: return
+        pausePlayback()
+        viewModelScope.launch {
+            val loaded = repo.loadSnapshot(projectId) ?: return@launch
+            val (entity, snapshot) = loaded
+            resetHistory(snapshot)
+            _uiState.update {
+                it.copy(
+                    currentScreen = AppScreen.STUDIO,
+                    currentProjectId = entity.id,
+                    currentProjectTitle = entity.title,
+                    currentTimeMs = 0L,
+                    selectedTool = null,
+                    activeTextSubPanel = TextSubPanel.NONE,
+                    activeEffectSubPanel = EffectSubPanel.NONE,
+                    activeAddSubPanel = AddSubPanel.NONE,
+                    activeOverlaySubPanel = OverlaySubPanel.NONE,
+                    activeAudioSubPanel = AudioSubPanel.NONE,
+                    editingTransitionClipId = null,
+                    showRatioSheet = false,
+                    showExportSheet = false,
+                    showAiBridgeSheet = false,
+                    exportState = ExportState.Idle
+                )
+            }
+        }
+    }
+
+    fun deleteDraft(projectId: String) {
+        val repo = draftRepository ?: return
+        viewModelScope.launch {
+            repo.deleteDraft(projectId)
+        }
+    }
+
+    fun renameProject(newTitle: String) {
+        val cleaned = newTitle.trim()
+        if (cleaned.isEmpty()) return
+        _uiState.update { it.copy(currentProjectTitle = cleaned) }
+        scheduleAutoSave(immediate = true)
+    }
+
     fun navigateBackToDashboard() {
         pausePlayback()
+        scheduleAutoSave(immediate = true)
         _uiState.update {
             it.copy(
                 currentScreen = AppScreen.DASHBOARD,
+                editingTransitionClipId = null,
                 showRatioSheet = false,
-                showExportSheet = false
+                showExportSheet = false,
+                showAiBridgeSheet = false
             )
+        }
+    }
+
+    fun openAiBridgeSheet() {
+        pausePlayback()
+        _uiState.update { it.copy(showAiBridgeSheet = true) }
+    }
+
+    fun dismissAiBridgeSheet() {
+        _uiState.update { it.copy(showAiBridgeSheet = false) }
+    }
+
+    fun buildAiFullsetSpec(includeCurrentProject: Boolean): String {
+        val state = _uiState.value
+        return if (includeCurrentProject) {
+            StudioAiBlueprintKit.buildFullsetAiSpec(
+                snapshot = state.snapshot,
+                projectTitle = state.currentProjectTitle
+            )
+        } else {
+            StudioAiBlueprintKit.buildFullsetAiSpec(snapshot = null, projectTitle = null)
+        }
+    }
+
+    fun exportCurrentBlueprintJson(): String {
+        val state = _uiState.value
+        return StudioAiBlueprintKit.encodeBlueprint(
+            title = state.currentProjectTitle,
+            snapshot = state.snapshot,
+            pretty = true
+        )
+    }
+
+    suspend fun importAiBlueprint(
+        rawInput: String,
+        asNewProject: Boolean,
+        context: Context? = null
+    ): Result<BlueprintSummary> {
+        val decoded = StudioAiBlueprintKit.decodeBlueprint(rawInput)
+            .getOrElse { return Result.failure(it) }
+
+        val summary = StudioAiBlueprintKit.summarize(decoded)
+        val hydratedAudio = if (context != null && decoded.snapshot.audioClips.isNotEmpty()) {
+            decoded.snapshot.audioClips.map { clip ->
+                if (clip.sourceKind == AudioSourceKind.BUILT_IN_BEAT && clip.filePath.isNullOrBlank()) {
+                    val preset = BuiltInBeatCatalog.allBeats.find { it.id == clip.presetBeatId }
+                    if (preset != null) {
+                        val wavPath = withContext(Dispatchers.IO) {
+                            StudioMediaHelper.ensureBuiltInBeatWav(
+                                context = context,
+                                preset = preset,
+                                durationMs = maxOf(summary.durationMs, 16_000L)
+                            )
+                        }
+                        clip.copy(filePath = wavPath)
+                    } else {
+                        clip
+                    }
+                } else {
+                    clip
+                }
+            }
+        } else {
+            decoded.snapshot.audioClips
+        }
+
+        val hydratedSnapshot = decoded.snapshot.copy(audioClips = hydratedAudio)
+        val createDraftFlow = asNewProject || _uiState.value.currentScreen != AppScreen.STUDIO
+        applyDecodedSnapshotInternal(
+            hydratedSnapshot = hydratedSnapshot,
+            title = decoded.title,
+            asNewProject = createDraftFlow
+        )
+        return Result.success(summary)
+    }
+
+    private fun applyDecodedSnapshotInternal(
+        hydratedSnapshot: StudioSnapshot,
+        title: String?,
+        asNewProject: Boolean
+    ) {
+        pausePlayback()
+        if (asNewProject) {
+            val draftNum = (_uiState.value.draftProjects.size + 1).coerceAtLeast(1)
+            val projectId = "draft_${System.currentTimeMillis()}"
+            val resolvedTitle = title?.takeIf { it.isNotBlank() }
+                ?: "AI Komposisi ${draftNum.toString().padStart(2, '0')}"
+            resetHistory(hydratedSnapshot)
+            _uiState.update {
+                it.copy(
+                    currentScreen = AppScreen.STUDIO,
+                    currentProjectId = projectId,
+                    currentProjectTitle = resolvedTitle,
+                    currentTimeMs = 0L,
+                    selectedTool = null,
+                    activeTextSubPanel = TextSubPanel.NONE,
+                    activeEffectSubPanel = EffectSubPanel.NONE,
+                    activeAddSubPanel = AddSubPanel.NONE,
+                    activeOverlaySubPanel = OverlaySubPanel.NONE,
+                    activeAudioSubPanel = AudioSubPanel.NONE,
+                    editingTransitionClipId = null,
+                    showRatioSheet = false,
+                    showExportSheet = false,
+                    showAiBridgeSheet = false,
+                    exportState = ExportState.Idle
+                )
+            }
+            StudioLiveBridge.rememberActiveProjectId(projectId)
+            scheduleAutoSave(immediate = true)
+        } else {
+            val updatedTitle = title?.takeIf { it.isNotBlank() }
+                ?: _uiState.value.currentProjectTitle
+            pushSnapshot(hydratedSnapshot)
+            syncStateFromHistory()
+            _uiState.update {
+                it.copy(
+                    currentProjectTitle = updatedTitle,
+                    currentTimeMs = 0L,
+                    selectedTool = null,
+                    activeTextSubPanel = TextSubPanel.NONE,
+                    activeEffectSubPanel = EffectSubPanel.NONE,
+                    activeAddSubPanel = AddSubPanel.NONE,
+                    activeOverlaySubPanel = OverlaySubPanel.NONE,
+                    activeAudioSubPanel = AudioSubPanel.NONE,
+                    editingTransitionClipId = null,
+                    showAiBridgeSheet = false
+                )
+            }
+            StudioLiveBridge.rememberActiveProjectId(_uiState.value.currentProjectId)
+            scheduleAutoSave(immediate = true)
         }
     }
 
@@ -70,6 +397,7 @@ class StudioViewModel : ViewModel() {
         if (historyIndex > 0) {
             historyIndex--
             syncStateFromHistory()
+            scheduleAutoSave()
         }
     }
 
@@ -77,6 +405,7 @@ class StudioViewModel : ViewModel() {
         if (historyIndex < history.lastIndex) {
             historyIndex++
             syncStateFromHistory()
+            scheduleAutoSave()
         }
     }
 
@@ -111,10 +440,730 @@ class StudioViewModel : ViewModel() {
                 selectedTool = nextTool,
                 activeTextSubPanel = TextSubPanel.NONE,
                 activeEffectSubPanel = EffectSubPanel.NONE,
+                activeAddSubPanel = AddSubPanel.NONE,
+                activeOverlaySubPanel = OverlaySubPanel.NONE,
+                activeAudioSubPanel = AudioSubPanel.NONE,
+                editingTransitionClipId = null,
                 addNewEffectOnPick = false
             )
         }
     }
+
+    fun closeActiveToolPanel() {
+        _uiState.update {
+            it.copy(
+                selectedTool = null,
+                activeTextSubPanel = TextSubPanel.NONE,
+                activeEffectSubPanel = EffectSubPanel.NONE,
+                activeAddSubPanel = AddSubPanel.NONE,
+                activeOverlaySubPanel = OverlaySubPanel.NONE,
+                activeAudioSubPanel = AudioSubPanel.NONE,
+                editingTransitionClipId = null,
+                addNewEffectOnPick = false
+            )
+        }
+    }
+
+    fun openAddSubPanel(panel: AddSubPanel) {
+        _uiState.update { it.copy(activeAddSubPanel = panel) }
+    }
+
+    fun closeAddSubPanel() {
+        _uiState.update { it.copy(activeAddSubPanel = AddSubPanel.NONE) }
+    }
+
+    fun openOverlaySubPanel(panel: OverlaySubPanel) {
+        _uiState.update { it.copy(activeOverlaySubPanel = panel) }
+    }
+
+    fun closeOverlaySubPanel() {
+        _uiState.update { it.copy(activeOverlaySubPanel = OverlaySubPanel.NONE) }
+    }
+
+    fun openAudioSubPanel(panel: AudioSubPanel) {
+        _uiState.update { it.copy(activeAudioSubPanel = panel) }
+    }
+
+    fun closeAudioSubPanel() {
+        _uiState.update { it.copy(activeAudioSubPanel = AudioSubPanel.NONE) }
+    }
+
+    // --- TAMBAH: Composition Media & Backdrop Actions ---
+
+    fun importCompositionMedia(result: ImportedMediaResult, append: Boolean) {
+        val current = history[historyIndex]
+        val mediaType = if (result.isVideo) CompositionMediaType.VIDEO else CompositionMediaType.IMAGE
+        val cleanLabel = result.displayName.take(24)
+
+        if (!append) {
+            val targetId = current.selectedCompositionClip.id
+            val updated = current.compositionClips.map { clip ->
+                if (clip.id == targetId) {
+                    val clipDuration = if (result.isVideo) result.durationMs.coerceAtLeast(1_500L) else (clip.endMs - clip.startMs)
+                    val newEnd = if (result.isVideo) clip.startMs + clipDuration else clip.endMs
+                    clip.copy(
+                        label = cleanLabel,
+                        mediaType = mediaType,
+                        mediaPath = result.filePath,
+                        endMs = newEnd.coerceAtLeast(clip.startMs + 800L)
+                    )
+                } else clip
+            }
+            val normalized = relayoutContiguousOrKeep(updated, replacedId = targetId)
+            pushSnapshot(
+                current.copy(
+                    compositionClips = normalized,
+                    selectedCompositionClipId = targetId,
+                    timelineSelectionType = TimelineSelectionType.COMPOSITION
+                )
+            )
+            syncStateFromHistory()
+        } else {
+            val newId = "comp_${nextClipSeq++}"
+            val lastEnd = current.compositionClips.maxOfOrNull { it.endMs } ?: 0L
+            val dur = if (result.isVideo) result.durationMs.coerceIn(1_500L, 30_000L) else 4_000L
+            val palette = listOf(0xFF5B6CFFL, 0xFF00E5FFL, 0xFFFF4D6DL, 0xFF39FF88L)
+            val newClip = CompositionClip(
+                id = newId,
+                label = cleanLabel,
+                startMs = lastEnd,
+                endMs = lastEnd + dur,
+                accentArgb = palette[current.compositionClips.size % palette.size],
+                mediaType = mediaType,
+                mediaPath = result.filePath
+            )
+            pushSnapshot(
+                current.copy(
+                    compositionClips = current.compositionClips + newClip,
+                    selectedCompositionClipId = newId,
+                    timelineSelectionType = TimelineSelectionType.COMPOSITION
+                )
+            )
+            syncStateFromHistory()
+            seekTo(newClip.startMs)
+        }
+    }
+
+    private fun relayoutContiguousOrKeep(clips: List<CompositionClip>, replacedId: String): List<CompositionClip> {
+        val idx = clips.indexOfFirst { it.id == replacedId }
+        if (idx == -1 || idx == clips.lastIndex) return clips
+        val currentClip = clips[idx]
+        val nextClip = clips[idx + 1]
+        if (currentClip.endMs <= nextClip.startMs) return clips
+        // Shift following clips forward if video became longer
+        val shift = currentClip.endMs - nextClip.startMs
+        return clips.mapIndexed { i, c ->
+            if (i > idx) c.copy(startMs = c.startMs + shift, endMs = c.endMs + shift) else c
+        }
+    }
+
+    fun setSelectedClipProcedural() {
+        val current = history[historyIndex]
+        val targetId = current.selectedCompositionClip.id
+        val updated = current.compositionClips.map { clip ->
+            if (clip.id == targetId) {
+                clip.copy(mediaType = CompositionMediaType.PROCEDURAL, mediaPath = null)
+            } else clip
+        }
+        pushSnapshot(
+            current.copy(
+                compositionClips = updated,
+                timelineSelectionType = TimelineSelectionType.COMPOSITION
+            )
+        )
+        syncStateFromHistory()
+    }
+
+    fun applyClipBackdropGradient(startArgb: Long, endArgb: Long, accentArgb: Long) {
+        val current = history[historyIndex]
+        val targetId = current.selectedCompositionClip.id
+        val updated = current.compositionClips.map { clip ->
+            if (clip.id == targetId) {
+                clip.copy(
+                    mediaType = CompositionMediaType.COLOR,
+                    mediaPath = null,
+                    bgColorArgb = startArgb,
+                    bgEndColorArgb = endArgb,
+                    accentArgb = accentArgb
+                )
+            } else clip
+        }
+        pushSnapshot(
+            current.copy(
+                compositionClips = updated,
+                timelineSelectionType = TimelineSelectionType.COMPOSITION
+            )
+        )
+        syncStateFromHistory()
+    }
+
+    fun duplicateSelectedCompositionClip() {
+        val current = history[historyIndex]
+        val source = current.selectedCompositionClip
+        val dur = (source.endMs - source.startMs).coerceAtLeast(800L)
+        val lastEnd = current.compositionClips.maxOfOrNull { it.endMs } ?: source.endMs
+        val newId = "comp_${nextClipSeq++}"
+        val duplicate = source.copy(
+            id = newId,
+            label = "${source.label} (Salin)",
+            startMs = lastEnd,
+            endMs = lastEnd + dur,
+            transitionOut = ClipTransitionType.NONE
+        )
+        pushSnapshot(
+            current.copy(
+                compositionClips = current.compositionClips + duplicate,
+                selectedCompositionClipId = newId,
+                timelineSelectionType = TimelineSelectionType.COMPOSITION
+            )
+        )
+        syncStateFromHistory()
+        seekTo(duplicate.startMs)
+    }
+
+    fun deleteSelectedCompositionClip() {
+        val current = history[historyIndex]
+        if (current.compositionClips.size <= 1) return
+        val target = current.selectedCompositionClip
+        val remaining = current.compositionClips.filterNot { it.id == target.id }
+        pushSnapshot(
+            current.copy(
+                compositionClips = remaining,
+                selectedCompositionClipId = remaining.last().id,
+                timelineSelectionType = TimelineSelectionType.COMPOSITION
+            )
+        )
+        syncStateFromHistory()
+    }
+
+    // --- OVERLAY ACTIONS ---
+
+    fun addStickerOverlay(shape: OverlayShape) {
+        val current = history[historyIndex]
+        val newId = "ov_${nextOverlaySeq++}"
+        val start = _uiState.value.currentTimeMs.coerceIn(0L, (_uiState.value.totalDurationMs - 800L).coerceAtLeast(0L))
+        val end = (start + 5_000L).coerceAtMost(_uiState.value.totalDurationMs).coerceAtLeast(start + 800L)
+        val newOv = OverlayLayer(
+            id = newId,
+            name = shape.label,
+            kind = OverlayKind.STICKER,
+            shape = shape,
+            startMs = start,
+            endMs = end
+        )
+        pushSnapshot(
+            current.copy(
+                overlayLayers = current.overlayLayers + newOv,
+                selectedOverlayId = newId,
+                timelineSelectionType = TimelineSelectionType.OVERLAY
+            )
+        )
+        syncStateFromHistory()
+    }
+
+    fun addImageOverlay(filePath: String, title: String) {
+        val current = history[historyIndex]
+        val newId = "ov_${nextOverlaySeq++}"
+        val start = _uiState.value.currentTimeMs.coerceIn(0L, (_uiState.value.totalDurationMs - 800L).coerceAtLeast(0L))
+        val end = (start + 5_000L).coerceAtMost(_uiState.value.totalDurationMs).coerceAtLeast(start + 800L)
+        val newOv = OverlayLayer(
+            id = newId,
+            name = title.take(20).ifBlank { "Gambar" },
+            kind = OverlayKind.IMAGE,
+            imagePath = filePath,
+            startMs = start,
+            endMs = end
+        )
+        pushSnapshot(
+            current.copy(
+                overlayLayers = current.overlayLayers + newOv,
+                selectedOverlayId = newId,
+                timelineSelectionType = TimelineSelectionType.OVERLAY
+            )
+        )
+        syncStateFromHistory()
+    }
+
+    fun selectOverlayLayer(overlayId: String, ensureVisible: Boolean = true) {
+        val current = _uiState.value.snapshot
+        val target = current.overlayLayers.find { it.id == overlayId } ?: return
+        if (history[historyIndex].selectedOverlayId != overlayId ||
+            history[historyIndex].timelineSelectionType != TimelineSelectionType.OVERLAY
+        ) {
+            history[historyIndex] = history[historyIndex].copy(
+                selectedOverlayId = overlayId,
+                timelineSelectionType = TimelineSelectionType.OVERLAY
+            )
+        }
+        _uiState.update { state ->
+            val t = state.currentTimeMs
+            val nextTime = if (ensureVisible && (t < target.startMs || t > target.endMs)) {
+                target.startMs
+            } else t
+            state.copy(
+                snapshot = state.snapshot.copy(
+                    selectedOverlayId = overlayId,
+                    timelineSelectionType = TimelineSelectionType.OVERLAY
+                ),
+                currentTimeMs = nextTime
+            )
+        }
+    }
+
+    fun updateOverlayTransformLive(
+        overlayId: String,
+        offsetXNorm: Float,
+        offsetYNorm: Float,
+        scale: Float,
+        rotationDeg: Float
+    ) {
+        val clampedX = offsetXNorm.coerceIn(-0.48f, 0.48f)
+        val clampedY = offsetYNorm.coerceIn(-0.48f, 0.48f)
+        val clampedScale = scale.coerceIn(0.35f, 3.5f)
+        val currentT = _uiState.value.currentTimeMs
+
+        _uiState.update { state ->
+            val updated = state.snapshot.overlayLayers.map { ov ->
+                if (ov.id == overlayId) {
+                    if (ov.keyframes.isEmpty()) {
+                        ov.copy(
+                            offsetXNorm = clampedX,
+                            offsetYNorm = clampedY,
+                            scale = clampedScale,
+                            rotationDeg = rotationDeg
+                        )
+                    } else {
+                        val tClamped = currentT.coerceIn(ov.startMs, ov.endMs)
+                        val existingIdx = ov.keyframes.indexOfFirst { abs(it.timeMs - tClamped) <= 160L }
+                        val updatedKfs = if (existingIdx >= 0) {
+                            ov.keyframes.mapIndexed { idx, kf ->
+                                if (idx == existingIdx) {
+                                    kf.copy(
+                                        offsetXNorm = clampedX,
+                                        offsetYNorm = clampedY,
+                                        scale = clampedScale,
+                                        rotationDeg = rotationDeg
+                                    )
+                                } else kf
+                            }
+                        } else {
+                            (ov.keyframes + TextKeyframe(
+                                id = "ovkf_${nextOverlayKfSeq++}",
+                                timeMs = tClamped,
+                                offsetXNorm = clampedX,
+                                offsetYNorm = clampedY,
+                                scale = clampedScale,
+                                rotationDeg = rotationDeg
+                            )).sortedBy { it.timeMs }
+                        }
+                        ov.copy(keyframes = updatedKfs)
+                    }
+                } else ov
+            }
+            state.copy(
+                snapshot = state.snapshot.copy(
+                    overlayLayers = updated,
+                    selectedOverlayId = overlayId,
+                    timelineSelectionType = TimelineSelectionType.OVERLAY
+                )
+            )
+        }
+    }
+
+    fun commitOverlayTransform(overlayId: String) {
+        val liveOv = _uiState.value.snapshot.overlayLayers.find { it.id == overlayId } ?: return
+        val current = history[historyIndex]
+        val committed = current.overlayLayers.find { it.id == overlayId }
+        if (committed != liveOv) {
+            val updated = current.overlayLayers.map { if (it.id == overlayId) liveOv else it }
+            pushSnapshot(
+                current.copy(
+                    overlayLayers = updated,
+                    selectedOverlayId = overlayId,
+                    timelineSelectionType = TimelineSelectionType.OVERLAY
+                )
+            )
+        }
+        syncStateFromHistory()
+    }
+
+    fun updateOverlayTint(colorArgb: Long) {
+        val current = history[historyIndex]
+        val targetId = current.selectedOverlayLayer?.id ?: return
+        val updated = current.overlayLayers.map {
+            if (it.id == targetId) it.copy(tintColorArgb = colorArgb) else it
+        }
+        pushSnapshot(current.copy(overlayLayers = updated))
+        syncStateFromHistory()
+    }
+
+    fun updateOverlayOpacity(opacity: Float, commitHistory: Boolean) {
+        val clamped = opacity.coerceIn(0.1f, 1f)
+        if (commitHistory) {
+            val current = history[historyIndex]
+            val targetId = current.selectedOverlayLayer?.id ?: return
+            val updated = current.overlayLayers.map {
+                if (it.id == targetId) it.copy(opacity = clamped) else it
+            }
+            pushSnapshot(current.copy(overlayLayers = updated))
+            syncStateFromHistory()
+        } else {
+            _uiState.update { state ->
+                val targetId = state.snapshot.selectedOverlayLayer?.id ?: return@update state
+                val updated = state.snapshot.overlayLayers.map {
+                    if (it.id == targetId) it.copy(opacity = clamped) else it
+                }
+                state.copy(snapshot = state.snapshot.copy(overlayLayers = updated))
+            }
+        }
+    }
+
+    fun resetSelectedOverlayTransform() {
+        val current = history[historyIndex]
+        val targetId = current.selectedOverlayLayer?.id ?: return
+        val updated = current.overlayLayers.map {
+            if (it.id == targetId) {
+                it.copy(offsetXNorm = 0f, offsetYNorm = 0f, scale = 1f, rotationDeg = 0f, keyframes = emptyList())
+            } else it
+        }
+        pushSnapshot(current.copy(overlayLayers = updated))
+        syncStateFromHistory()
+    }
+
+    fun duplicateSelectedOverlay() {
+        val current = history[historyIndex]
+        val src = current.selectedOverlayLayer ?: return
+        val newId = "ov_${nextOverlaySeq++}"
+        val copy = src.copy(
+            id = newId,
+            offsetXNorm = (src.offsetXNorm + 0.06f).coerceIn(-0.42f, 0.42f),
+            offsetYNorm = (src.offsetYNorm + 0.08f).coerceIn(-0.42f, 0.42f)
+        )
+        pushSnapshot(
+            current.copy(
+                overlayLayers = current.overlayLayers + copy,
+                selectedOverlayId = newId,
+                timelineSelectionType = TimelineSelectionType.OVERLAY
+            )
+        )
+        syncStateFromHistory()
+    }
+
+    fun deleteSelectedOverlay() {
+        val current = history[historyIndex]
+        val target = current.selectedOverlayLayer ?: return
+        val remaining = current.overlayLayers.filterNot { it.id == target.id }
+        val nextId = remaining.lastOrNull()?.id
+        val nextType = if (remaining.isEmpty()) TimelineSelectionType.TEXT else TimelineSelectionType.OVERLAY
+        pushSnapshot(
+            current.copy(
+                overlayLayers = remaining,
+                selectedOverlayId = nextId,
+                timelineSelectionType = nextType
+            )
+        )
+        syncStateFromHistory()
+        if (remaining.isEmpty() && _uiState.value.activeOverlaySubPanel != OverlaySubPanel.STICKER) {
+            closeOverlaySubPanel()
+        }
+    }
+
+    // --- AUDIO ACTIONS ---
+
+    fun addBuiltInAudioClip(preset: BuiltInBeatPreset, wavPath: String) {
+        val current = history[historyIndex]
+        val newId = "aud_${nextAudioSeq++}"
+        val total = _uiState.value.totalDurationMs
+        val newClip = AudioClip(
+            id = newId,
+            title = preset.title,
+            sourceKind = AudioSourceKind.BUILT_IN_BEAT,
+            filePath = wavPath,
+            presetBeatId = preset.id,
+            startMs = 0L,
+            endMs = total,
+            accentArgb = preset.accentArgb
+        )
+        pushSnapshot(
+            current.copy(
+                audioClips = current.audioClips + newClip,
+                selectedAudioClipId = newId,
+                timelineSelectionType = TimelineSelectionType.AUDIO
+            )
+        )
+        syncStateFromHistory()
+        if (!_uiState.value.isPlaying) startPlayback()
+    }
+
+    fun addImportedAudioClip(result: ImportedMediaResult) {
+        val current = history[historyIndex]
+        val newId = "aud_${nextAudioSeq++}"
+        val start = _uiState.value.currentTimeMs.coerceIn(0L, (_uiState.value.totalDurationMs - 800L).coerceAtLeast(0L))
+        val end = (start + result.durationMs).coerceAtLeast(start + 1_000L)
+        val newClip = AudioClip(
+            id = newId,
+            title = result.displayName.take(22),
+            sourceKind = AudioSourceKind.FILE,
+            filePath = result.filePath,
+            startMs = start,
+            endMs = end,
+            accentArgb = 0xFF39FF88
+        )
+        pushSnapshot(
+            current.copy(
+                audioClips = current.audioClips + newClip,
+                selectedAudioClipId = newId,
+                timelineSelectionType = TimelineSelectionType.AUDIO
+            )
+        )
+        syncStateFromHistory()
+        if (!_uiState.value.isPlaying) startPlayback()
+    }
+
+    fun selectAudioClip(clipId: String, ensureVisible: Boolean = true) {
+        val current = _uiState.value.snapshot
+        val target = current.audioClips.find { it.id == clipId } ?: return
+        if (history[historyIndex].selectedAudioClipId != clipId ||
+            history[historyIndex].timelineSelectionType != TimelineSelectionType.AUDIO
+        ) {
+            history[historyIndex] = history[historyIndex].copy(
+                selectedAudioClipId = clipId,
+                timelineSelectionType = TimelineSelectionType.AUDIO
+            )
+        }
+        _uiState.update { state ->
+            val t = state.currentTimeMs
+            val nextTime = if (ensureVisible && (t < target.startMs || t > target.endMs)) {
+                target.startMs
+            } else t
+            state.copy(
+                snapshot = state.snapshot.copy(
+                    selectedAudioClipId = clipId,
+                    timelineSelectionType = TimelineSelectionType.AUDIO
+                ),
+                currentTimeMs = nextTime
+            )
+        }
+    }
+
+    fun updateAudioSettings(
+        volume: Float,
+        fadeInMs: Long,
+        fadeOutMs: Long,
+        muted: Boolean,
+        commitHistory: Boolean
+    ) {
+        val v = volume.coerceIn(0f, 1f)
+        val fi = fadeInMs.coerceIn(0L, 2500L)
+        val fo = fadeOutMs.coerceIn(0L, 2500L)
+        if (commitHistory) {
+            val current = history[historyIndex]
+            val targetId = current.selectedAudioClip?.id ?: return
+            val updated = current.audioClips.map {
+                if (it.id == targetId) it.copy(volume = v, fadeInMs = fi, fadeOutMs = fo, muted = muted) else it
+            }
+            pushSnapshot(current.copy(audioClips = updated))
+            syncStateFromHistory()
+        } else {
+            _uiState.update { state ->
+                val targetId = state.snapshot.selectedAudioClip?.id ?: return@update state
+                val updated = state.snapshot.audioClips.map {
+                    if (it.id == targetId) it.copy(volume = v, fadeInMs = fi, fadeOutMs = fo, muted = muted) else it
+                }
+                state.copy(snapshot = state.snapshot.copy(audioClips = updated))
+            }
+        }
+    }
+
+    fun duplicateSelectedAudioClip() {
+        val current = history[historyIndex]
+        val src = current.selectedAudioClip ?: return
+        val dur = (src.endMs - src.startMs).coerceAtLeast(800L)
+        val newStart = src.endMs
+        val newId = "aud_${nextAudioSeq++}"
+        val copy = src.copy(
+            id = newId,
+            startMs = newStart,
+            endMs = newStart + dur
+        )
+        pushSnapshot(
+            current.copy(
+                audioClips = current.audioClips + copy,
+                selectedAudioClipId = newId,
+                timelineSelectionType = TimelineSelectionType.AUDIO
+            )
+        )
+        syncStateFromHistory()
+    }
+
+    fun deleteSelectedAudioClip() {
+        val current = history[historyIndex]
+        val target = current.selectedAudioClip ?: return
+        val remaining = current.audioClips.filterNot { it.id == target.id }
+        val nextId = remaining.lastOrNull()?.id
+        val nextType = if (remaining.isEmpty()) TimelineSelectionType.TEXT else TimelineSelectionType.AUDIO
+        pushSnapshot(
+            current.copy(
+                audioClips = remaining,
+                selectedAudioClipId = nextId,
+                timelineSelectionType = nextType
+            )
+        )
+        syncStateFromHistory()
+        if (remaining.isEmpty() && _uiState.value.activeAudioSubPanel == AudioSubPanel.ADJUST) {
+            closeAudioSubPanel()
+        }
+    }
+
+    // --- CLIP ANIMATION & SPLIT TRANSITIONS ---
+
+    fun selectClipAnimSlot(slot: ClipAnimSlotMode) {
+        _uiState.update { it.copy(clipAnimSlot = slot) }
+    }
+
+    fun applyClipAnimation(animType: ClipAnimType) {
+        val current = history[historyIndex]
+        val slot = _uiState.value.clipAnimSlot
+        val isOverlay = current.timelineSelectionType == TimelineSelectionType.OVERLAY &&
+            current.selectedOverlayLayer != null
+
+        if (isOverlay) {
+            val target = current.selectedOverlayLayer!!
+            val updated = current.overlayLayers.map { ov ->
+                if (ov.id == target.id) {
+                    if (slot == ClipAnimSlotMode.IN) ov.copy(inAnim = animType) else ov.copy(outAnim = animType)
+                } else ov
+            }
+            pushSnapshot(current.copy(overlayLayers = updated))
+            syncStateFromHistory()
+            if (animType != ClipAnimType.NONE) {
+                val previewT = if (slot == ClipAnimSlotMode.IN) target.startMs else (target.endMs - target.outAnimDurationMs - 150L).coerceAtLeast(target.startMs)
+                seekTo(previewT)
+                startPlayback()
+            }
+        } else {
+            val target = current.selectedCompositionClip
+            val updated = current.compositionClips.map { clip ->
+                if (clip.id == target.id) {
+                    if (slot == ClipAnimSlotMode.IN) clip.copy(inAnim = animType) else clip.copy(outAnim = animType)
+                } else clip
+            }
+            pushSnapshot(current.copy(compositionClips = updated))
+            syncStateFromHistory()
+            if (animType != ClipAnimType.NONE) {
+                val previewT = if (slot == ClipAnimSlotMode.IN) target.startMs else (target.endMs - target.outAnimDurationMs - 150L).coerceAtLeast(target.startMs)
+                seekTo(previewT)
+                startPlayback()
+            }
+        }
+    }
+
+    fun updateClipAnimDuration(durationMs: Long, commitHistory: Boolean) {
+        val clamped = durationMs.coerceIn(250L, 2000L)
+        val slot = _uiState.value.clipAnimSlot
+        val current = history[historyIndex]
+        val isOverlay = current.timelineSelectionType == TimelineSelectionType.OVERLAY &&
+            current.selectedOverlayLayer != null
+
+        if (commitHistory) {
+            if (isOverlay) {
+                val targetId = current.selectedOverlayLayer!!.id
+                val updated = current.overlayLayers.map { ov ->
+                    if (ov.id == targetId) {
+                        if (slot == ClipAnimSlotMode.IN) ov.copy(inAnimDurationMs = clamped) else ov.copy(outAnimDurationMs = clamped)
+                    } else ov
+                }
+                pushSnapshot(current.copy(overlayLayers = updated))
+            } else {
+                val targetId = current.selectedCompositionClip.id
+                val updated = current.compositionClips.map { clip ->
+                    if (clip.id == targetId) {
+                        if (slot == ClipAnimSlotMode.IN) clip.copy(inAnimDurationMs = clamped) else clip.copy(outAnimDurationMs = clamped)
+                    } else clip
+                }
+                pushSnapshot(current.copy(compositionClips = updated))
+            }
+            syncStateFromHistory()
+        } else {
+            _uiState.update { state ->
+                val snap = state.snapshot
+                val nextSnap = if (isOverlay && snap.selectedOverlayLayer != null) {
+                    val targetId = snap.selectedOverlayLayer!!.id
+                    snap.copy(
+                        overlayLayers = snap.overlayLayers.map { ov ->
+                            if (ov.id == targetId) {
+                                if (slot == ClipAnimSlotMode.IN) ov.copy(inAnimDurationMs = clamped) else ov.copy(outAnimDurationMs = clamped)
+                            } else ov
+                        }
+                    )
+                } else {
+                    val targetId = snap.selectedCompositionClip.id
+                    snap.copy(
+                        compositionClips = snap.compositionClips.map { clip ->
+                            if (clip.id == targetId) {
+                                if (slot == ClipAnimSlotMode.IN) clip.copy(inAnimDurationMs = clamped) else clip.copy(outAnimDurationMs = clamped)
+                            } else clip
+                        }
+                    )
+                }
+                state.copy(snapshot = nextSnap)
+            }
+        }
+    }
+
+    fun openTransitionPicker(clipId: String) {
+        _uiState.update {
+            it.copy(
+                editingTransitionClipId = clipId,
+                selectedTool = null,
+                activeTextSubPanel = TextSubPanel.NONE,
+                activeEffectSubPanel = EffectSubPanel.NONE,
+                activeAddSubPanel = AddSubPanel.NONE,
+                activeOverlaySubPanel = OverlaySubPanel.NONE,
+                activeAudioSubPanel = AudioSubPanel.NONE
+            )
+        }
+    }
+
+    fun closeTransitionPicker() {
+        _uiState.update { it.copy(editingTransitionClipId = null) }
+    }
+
+    fun applyClipTransition(clipId: String, transitionType: ClipTransitionType) {
+        val current = history[historyIndex]
+        val target = current.compositionClips.find { it.id == clipId } ?: return
+        val updated = current.compositionClips.map { clip ->
+            if (clip.id == clipId) clip.copy(transitionOut = transitionType) else clip
+        }
+        pushSnapshot(current.copy(compositionClips = updated))
+        syncStateFromHistory()
+        if (transitionType != ClipTransitionType.NONE) {
+            val previewStart = (target.endMs - target.transitionDurationMs).coerceAtLeast(0L)
+            seekTo(previewStart)
+            startPlayback()
+        }
+    }
+
+    fun updateClipTransitionDuration(clipId: String, durationMs: Long, commitHistory: Boolean) {
+        val clamped = durationMs.coerceIn(250L, 1500L)
+        if (commitHistory) {
+            val current = history[historyIndex]
+            val updated = current.compositionClips.map { clip ->
+                if (clip.id == clipId) clip.copy(transitionDurationMs = clamped) else clip
+            }
+            pushSnapshot(current.copy(compositionClips = updated))
+            syncStateFromHistory()
+        } else {
+            _uiState.update { state ->
+                val updated = state.snapshot.compositionClips.map { clip ->
+                    if (clip.id == clipId) clip.copy(transitionDurationMs = clamped) else clip
+                }
+                state.copy(snapshot = state.snapshot.copy(compositionClips = updated))
+            }
+        }
+    }
+
+    // --- EFFECT & TEXT TOOL METHODS ---
 
     fun closeTextFoldout() {
         _uiState.update {
@@ -507,7 +1556,7 @@ class StudioViewModel : ViewModel() {
         val resolvedFont = TextPresetCatalog.resolveFont(preset)
         val resolvedAnim = TextPresetCatalog.resolveAnimation(preset)
         val isLoopPreset = preset.animationId in setOf(
-            "char_wave", "neon_flicker", "cyber_glitch", "seismic_quake", "float_levitate", "heartbeat"
+            "char_wave", "neon_flicker", "cyber_glitch", "quake", "float", "heartbeat"
         )
         mutateSelectedLayer(commitHistory = true) { layer ->
             layer.copy(
@@ -658,9 +1707,9 @@ class StudioViewModel : ViewModel() {
         startMs: Long,
         endMs: Long
     ) {
-        val total = _uiState.value.totalDurationMs
-        val safeStart = startMs.coerceIn(0L, total - 400L)
-        val safeEnd = endMs.coerceIn(safeStart + 400L, total)
+        val maxSpan = maxOf(_uiState.value.totalDurationMs, endMs, 10_000L)
+        val safeStart = startMs.coerceIn(0L, maxSpan - 400L)
+        val safeEnd = endMs.coerceIn(safeStart + 400L, maxSpan)
 
         _uiState.update { state ->
             val nextSnapshot = when (type) {
@@ -706,8 +1755,38 @@ class StudioViewModel : ViewModel() {
                         timelineSelectionType = TimelineSelectionType.EFFECT
                     )
                 }
+                TimelineSelectionType.OVERLAY -> {
+                    val updated = state.snapshot.overlayLayers.map { ov ->
+                        if (ov.id == id) {
+                            val clampedKfs = ov.keyframes.map { kf ->
+                                kf.copy(timeMs = kf.timeMs.coerceIn(safeStart, safeEnd))
+                            }
+                            ov.copy(startMs = safeStart, endMs = safeEnd, keyframes = clampedKfs)
+                        } else ov
+                    }
+                    state.snapshot.copy(
+                        overlayLayers = updated,
+                        selectedOverlayId = id,
+                        timelineSelectionType = TimelineSelectionType.OVERLAY
+                    )
+                }
+                TimelineSelectionType.AUDIO -> {
+                    val updated = state.snapshot.audioClips.map { aud ->
+                        if (aud.id == id) {
+                            aud.copy(startMs = safeStart, endMs = safeEnd)
+                        } else aud
+                    }
+                    state.snapshot.copy(
+                        audioClips = updated,
+                        selectedAudioClipId = id,
+                        timelineSelectionType = TimelineSelectionType.AUDIO
+                    )
+                }
             }
-            state.copy(snapshot = nextSnapshot)
+            state.copy(
+                snapshot = nextSnapshot,
+                totalDurationMs = computeTotalDurationMs(nextSnapshot)
+            )
         }
     }
 
@@ -762,7 +1841,8 @@ class StudioViewModel : ViewModel() {
                     id = newId,
                     label = "Klip ${current.compositionClips.size + 1}",
                     startMs = splitT,
-                    accentArgb = nextColor
+                    accentArgb = nextColor,
+                    transitionOut = target.transitionOut
                 )
                 val idx = current.compositionClips.indexOfFirst { it.id == target.id }
                 if (idx == -1) return
@@ -805,6 +1885,55 @@ class StudioViewModel : ViewModel() {
                 )
                 syncStateFromHistory()
             }
+
+            TimelineSelectionType.OVERLAY -> {
+                val target = current.selectedOverlayLayer ?: return
+                if (splitT <= target.startMs + 250L || splitT >= target.endMs - 250L) return
+                val newId = "ov_${nextOverlaySeq++}"
+                val leftKfs = target.keyframes.filter { it.timeMs <= splitT }
+                val rightKfs = target.keyframes.filter { it.timeMs >= splitT }
+                val left = target.copy(endMs = splitT, keyframes = leftKfs)
+                val right = target.copy(id = newId, startMs = splitT, keyframes = rightKfs)
+                val idx = current.overlayLayers.indexOfFirst { it.id == target.id }
+                if (idx == -1) return
+                val updated = current.overlayLayers.toMutableList().apply {
+                    removeAt(idx)
+                    add(idx, right)
+                    add(idx, left)
+                }
+                pushSnapshot(
+                    current.copy(
+                        overlayLayers = updated,
+                        selectedOverlayId = newId,
+                        timelineSelectionType = TimelineSelectionType.OVERLAY
+                    )
+                )
+                syncStateFromHistory()
+            }
+
+            TimelineSelectionType.AUDIO -> {
+                val target = current.selectedAudioClip ?: return
+                if (splitT <= target.startMs + 250L || splitT >= target.endMs - 250L) return
+                val newId = "aud_${nextAudioSeq++}"
+                val left = target.copy(endMs = splitT)
+                val rightOffset = target.sourceOffsetMs + (splitT - target.startMs)
+                val right = target.copy(id = newId, startMs = splitT, sourceOffsetMs = rightOffset)
+                val idx = current.audioClips.indexOfFirst { it.id == target.id }
+                if (idx == -1) return
+                val updated = current.audioClips.toMutableList().apply {
+                    removeAt(idx)
+                    add(idx, right)
+                    add(idx, left)
+                }
+                pushSnapshot(
+                    current.copy(
+                        audioClips = updated,
+                        selectedAudioClipId = newId,
+                        timelineSelectionType = TimelineSelectionType.AUDIO
+                    )
+                )
+                syncStateFromHistory()
+            }
         }
     }
 
@@ -842,9 +1971,41 @@ class StudioViewModel : ViewModel() {
                 syncStateFromHistory()
             }
 
+            TimelineSelectionType.OVERLAY -> {
+                val ov = current.selectedOverlayLayer ?: return
+                val t = _uiState.value.currentTimeMs
+                if (t < ov.startMs || t > ov.endMs) return
+
+                val existing = ov.keyframes.find { abs(it.timeMs - t) <= 160L }
+                val updatedKfs = if (existing != null) {
+                    ov.keyframes.filterNot { it.id == existing.id }
+                } else {
+                    val resolved = ov.resolveTransformAt(t)
+                    (ov.keyframes + TextKeyframe(
+                        id = "ovkf_${nextOverlayKfSeq++}",
+                        timeMs = t,
+                        offsetXNorm = resolved.offsetXNorm,
+                        offsetYNorm = resolved.offsetYNorm,
+                        scale = resolved.scale,
+                        rotationDeg = resolved.rotationDeg
+                    )).sortedBy { it.timeMs }
+                }
+                val updated = current.overlayLayers.map {
+                    if (it.id == ov.id) it.copy(keyframes = updatedKfs) else it
+                }
+                pushSnapshot(
+                    current.copy(
+                        overlayLayers = updated,
+                        timelineSelectionType = TimelineSelectionType.OVERLAY
+                    )
+                )
+                syncStateFromHistory()
+            }
+
             TimelineSelectionType.EFFECT -> toggleSelectedEffectKeyframeAtPlayhead()
 
-            TimelineSelectionType.COMPOSITION -> Unit
+            TimelineSelectionType.COMPOSITION,
+            TimelineSelectionType.AUDIO -> Unit
         }
     }
 
@@ -1011,33 +2172,55 @@ class StudioViewModel : ViewModel() {
         _uiState.update { it.copy(selectedFps = fps) }
     }
 
-    fun startExport() {
+    fun startExport(context: Context) {
         if (_uiState.value.exportState is ExportState.Rendering) return
         exportJob?.cancel()
         val state = _uiState.value
-        val durationSeconds = (state.totalDurationMs / 1000).toInt().coerceAtLeast(1)
-        val totalFrames = durationSeconds * state.selectedFps.fps
+        val snapshot = state.snapshot
+        val totalDuration = state.totalDurationMs
         val resolution = state.selectedResolution
         val fps = state.selectedFps
-        val ratio = state.snapshot.aspectRatio
+        val ratio = snapshot.aspectRatio
+        val totalFrames = (((totalDuration / 1000.0) * fps.fps).toInt()).coerceAtLeast(1)
+
+        _uiState.update { it.copy(exportState = ExportState.Rendering(0, totalFrames)) }
 
         exportJob = viewModelScope.launch {
-            val steps = 30
-            for (step in 1..steps) {
-                val frame = (totalFrames * step) / steps
-                _uiState.update {
-                    it.copy(exportState = ExportState.Rendering(frame, totalFrames))
-                }
-                delay(45L)
-            }
-            _uiState.update {
-                it.copy(
-                    exportState = ExportState.Completed(
-                        resolution = resolution,
-                        fps = fps,
-                        aspectRatio = ratio
-                    )
+            try {
+                val outcome = StudioVideoExporter.exportToMp4(
+                    context = context.applicationContext,
+                    snapshot = snapshot,
+                    totalDurationMs = totalDuration,
+                    resolution = resolution,
+                    fps = fps,
+                    onFrameProgress = { frame, total ->
+                        _uiState.update {
+                            it.copy(exportState = ExportState.Rendering(frame, total))
+                        }
+                    }
                 )
+                _uiState.update {
+                    it.copy(
+                        exportState = ExportState.Completed(
+                            resolution = resolution,
+                            fps = fps,
+                            aspectRatio = ratio,
+                            displayName = outcome.displayName,
+                            outputFilePath = outcome.outputFilePath,
+                            mediaUriString = outcome.mediaUriString
+                        )
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        exportState = ExportState.Failed(
+                            t.localizedMessage ?: "Gagal merender video MP4."
+                        )
+                    )
+                }
             }
         }
     }
@@ -1068,10 +2251,34 @@ class StudioViewModel : ViewModel() {
         }
     }
 
+    private fun computeTotalDurationMs(snapshot: StudioSnapshot): Long {
+        val maxComp = snapshot.compositionClips.maxOfOrNull { it.endMs } ?: 0L
+        val maxText = snapshot.textLayers.maxOfOrNull { it.endMs } ?: 0L
+        val maxOv = snapshot.overlayLayers.maxOfOrNull { it.endMs } ?: 0L
+        val maxAud = snapshot.audioClips.maxOfOrNull { it.endMs } ?: 0L
+        return maxOf(10_000L, maxComp, maxText, maxOv, maxAud)
+    }
+
+    private fun resetHistory(snapshot: StudioSnapshot) {
+        history.clear()
+        history.add(snapshot)
+        historyIndex = 0
+        nextClipSeq = (snapshot.compositionClips.size + 2)
+        nextLayerSeq = (snapshot.textLayers.size + 2)
+        nextOverlaySeq = (snapshot.overlayLayers.size + 2)
+        nextAudioSeq = (snapshot.audioClips.size + 2)
+        nextEffectSeq = (snapshot.effectClips.size + 2)
+        syncStateFromHistory()
+    }
+
     private fun syncStateFromHistory() {
+        val current = history[historyIndex]
+        val total = computeTotalDurationMs(current)
         _uiState.update {
             it.copy(
-                snapshot = history[historyIndex],
+                snapshot = current,
+                totalDurationMs = total,
+                currentTimeMs = it.currentTimeMs.coerceIn(0L, total),
                 canUndo = historyIndex > 0,
                 canRedo = historyIndex < history.lastIndex
             )
@@ -1113,12 +2320,33 @@ class StudioViewModel : ViewModel() {
         }
         history.add(newSnapshot)
         historyIndex = history.lastIndex
+        scheduleAutoSave()
+    }
+
+    private fun scheduleAutoSave(immediate: Boolean = false) {
+        val stateProjectId = _uiState.value.currentProjectId
+        StudioLiveBridge.rememberActiveProjectId(stateProjectId)
+        val repo = draftRepository ?: return
+        autoSaveJob?.cancel()
+        autoSaveJob = viewModelScope.launch {
+            if (!immediate) delay(600L)
+            val state = _uiState.value
+            val snap = history[historyIndex]
+            repo.saveDraft(
+                projectId = state.currentProjectId,
+                title = state.currentProjectTitle,
+                durationMs = computeTotalDurationMs(snap),
+                snapshot = snap
+            )
+        }
     }
 
     override fun onCleared() {
+        StudioLiveBridge.detachController(bridgeController)
         super.onCleared()
         playbackJob?.cancel()
         exportJob?.cancel()
+        autoSaveJob?.cancel()
     }
 
     private data class Quadruple<A, B, C, D>(
@@ -1127,4 +2355,14 @@ class StudioViewModel : ViewModel() {
         val third: C,
         val fourth: D
     )
+
+    companion object {
+        fun factory(repository: DraftProjectRepository): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    return StudioViewModel(draftRepository = repository) as T
+                }
+            }
+    }
 }

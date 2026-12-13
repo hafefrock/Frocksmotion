@@ -162,7 +162,7 @@ object TextPresetCatalog {
             id = "matrix_decode",
             displayName = "Matrix Code",
             fontId = "jetbrains_mono",
-            animationId = "decode_scramble",
+            animationId = "decode",
             styleConfig = TextStyleConfig(
                 fillColorArgb = 0xFF39FF88,
                 glowColorArgb = 0xFF39FF88,
@@ -187,7 +187,7 @@ object TextPresetCatalog {
         StudioTextPreset(
             id = "vhs_arcade",
             displayName = "Retro CRT",
-            fontId = "press_start",
+            fontId = "press_start_2p",
             animationId = "crt_tv",
             styleConfig = TextStyleConfig(
                 fillColorArgb = 0xFF00E5FF,
@@ -211,7 +211,7 @@ object TextPresetCatalog {
         StudioTextPreset(
             id = "clean_pill",
             displayName = "Kapsul Bersih",
-            fontId = "jakarta",
+            fontId = "plus_jakarta_sans",
             animationId = "slide_up",
             styleConfig = TextStyleConfig(
                 fillColorArgb = 0xFF090A0F,
@@ -248,7 +248,7 @@ object TextPresetCatalog {
         StudioTextPreset(
             id = "editorial_serif",
             displayName = "Editorial",
-            fontId = "playfair",
+            fontId = "playfair_display",
             animationId = "fade_smooth",
             styleConfig = TextStyleConfig(
                 fillColorArgb = 0xFFF4F6FB,
@@ -260,7 +260,7 @@ object TextPresetCatalog {
             id = "comic_burst",
             displayName = "Komik Pop",
             fontId = "bangers",
-            animationId = "char_pop_stagger",
+            animationId = "char_pop",
             styleConfig = TextStyleConfig(
                 fillColorArgb = 0xFFFFEA00,
                 fillBrushId = "fire",
@@ -271,7 +271,7 @@ object TextPresetCatalog {
         StudioTextPreset(
             id = "echo_motion",
             displayName = "Jejak Gerak",
-            fontId = "exo2",
+            fontId = "exo_2",
             animationId = "echo_trail",
             styleConfig = TextStyleConfig(
                 fillColorArgb = 0xFFF4F6FB,
@@ -282,8 +282,8 @@ object TextPresetCatalog {
         StudioTextPreset(
             id = "typewriter_doc",
             displayName = "Mesin Ketik",
-            fontId = "courier_prime",
-            animationId = "typewriter_fwd",
+            fontId = "jetbrains_mono",
+            animationId = "type_fwd",
             styleConfig = TextStyleConfig(
                 fillColorArgb = 0xFFF4F6FB,
                 bgColorArgb = 0xFF0F1322,
@@ -295,7 +295,7 @@ object TextPresetCatalog {
             id = "chrome_3d",
             displayName = "Krom 3D",
             fontId = "space_grotesk",
-            animationId = "unfold_bottom_3d",
+            animationId = "unfold_bottom",
             styleConfig = TextStyleConfig(
                 fillColorArgb = 0xFFF8FAFC,
                 fillBrushId = "chrome",
@@ -333,7 +333,7 @@ object TextPresetCatalog {
             id = "rubber_fun",
             displayName = "Karet Elastis",
             fontId = "luckiest_guy",
-            animationId = "rubber_band",
+            animationId = "rubber",
             styleConfig = TextStyleConfig(
                 fillColorArgb = 0xFFFF4D6D,
                 strokeColorArgb = 0xFFFFFFFF,
@@ -344,7 +344,7 @@ object TextPresetCatalog {
             id = "seismic_fire",
             displayName = "Gempa Api",
             fontId = "black_ops_one",
-            animationId = "seismic_quake",
+            animationId = "quake",
             styleConfig = TextStyleConfig(
                 fillColorArgb = 0xFFFF5400,
                 fillBrushId = "fire",

@@ -13,10 +13,10 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,10 +26,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -67,16 +70,19 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.studio.AudioClip
+import com.example.studio.ClipTransitionType
 import com.example.studio.CompositionClip
 import com.example.studio.EffectClip
 import com.example.studio.EffectTarget
+import com.example.studio.OverlayLayer
 import com.example.studio.TextLayer
 import com.example.studio.TimelineSelectionType
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.MotionCoral
+import com.example.ui.theme.RenderGreen
 import com.example.ui.theme.StudioBorder
-import com.example.ui.theme.StudioIndigo
 import com.example.ui.theme.StudioObsidian
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceElevated
@@ -88,6 +94,7 @@ import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sin
 
 @Composable
@@ -96,6 +103,10 @@ fun StudioTimelineSection(
     selectedCompositionClipId: String,
     textLayers: List<TextLayer>,
     selectedLayerId: String,
+    overlayLayers: List<OverlayLayer>,
+    selectedOverlayId: String?,
+    audioClips: List<AudioClip>,
+    selectedAudioClipId: String?,
     effectClips: List<EffectClip>,
     selectedEffectClipId: String?,
     selectionType: TimelineSelectionType,
@@ -106,7 +117,10 @@ fun StudioTimelineSection(
     onTimelineZoomChange: (Float) -> Unit,
     onSelectCompositionClip: (String) -> Unit,
     onSelectTextLayer: (String) -> Unit,
+    onSelectOverlayLayer: (String) -> Unit,
+    onSelectAudioClip: (String) -> Unit,
     onSelectEffectClip: (String) -> Unit,
+    onOpenTransition: (String) -> Unit,
     onUpdateClipLive: (TimelineSelectionType, String, Long, Long) -> Unit,
     onCommitClipChange: () -> Unit,
     onSplitAtPlayhead: () -> Unit,
@@ -115,6 +129,8 @@ fun StudioTimelineSection(
 ) {
     val activeTextLayer = textLayers.find { it.id == selectedLayerId } ?: textLayers.first()
     val activeCompClip = compositionClips.find { it.id == selectedCompositionClipId } ?: compositionClips.first()
+    val activeOverlayLayer = overlayLayers.find { it.id == selectedOverlayId } ?: overlayLayers.lastOrNull()
+    val activeAudioClip = audioClips.find { it.id == selectedAudioClipId } ?: audioClips.lastOrNull()
     val activeEffectClip = effectClips.find { it.id == selectedEffectClipId } ?: effectClips.lastOrNull()
 
     val canSplit = when (selectionType) {
@@ -126,44 +142,61 @@ fun StudioTimelineSection(
             activeEffectClip != null &&
                 currentTimeMs > activeEffectClip.startMs + 250L &&
                 currentTimeMs < activeEffectClip.endMs - 250L
+        TimelineSelectionType.OVERLAY ->
+            activeOverlayLayer != null &&
+                currentTimeMs > activeOverlayLayer.startMs + 250L &&
+                currentTimeMs < activeOverlayLayer.endMs - 250L
+        TimelineSelectionType.AUDIO ->
+            activeAudioClip != null &&
+                currentTimeMs > activeAudioClip.startMs + 250L &&
+                currentTimeMs < activeAudioClip.endMs - 250L
     }
 
     val canKeyframe = when (selectionType) {
         TimelineSelectionType.TEXT ->
             currentTimeMs in activeTextLayer.startMs..activeTextLayer.endMs
+        TimelineSelectionType.OVERLAY ->
+            activeOverlayLayer != null &&
+                currentTimeMs in activeOverlayLayer.startMs..activeOverlayLayer.endMs
         TimelineSelectionType.EFFECT ->
             activeEffectClip != null &&
                 currentTimeMs in activeEffectClip.startMs..activeEffectClip.endMs
-        TimelineSelectionType.COMPOSITION -> false
+        TimelineSelectionType.COMPOSITION,
+        TimelineSelectionType.AUDIO -> false
     }
     val hasKeyframeHere = when (selectionType) {
         TimelineSelectionType.TEXT ->
             activeTextLayer.keyframes.any { abs(it.timeMs - currentTimeMs) <= 160L }
+        TimelineSelectionType.OVERLAY ->
+            activeOverlayLayer != null &&
+                activeOverlayLayer.keyframes.any { abs(it.timeMs - currentTimeMs) <= 160L }
         TimelineSelectionType.EFFECT ->
             activeEffectClip != null &&
                 activeEffectClip.keyframes.any { abs(it.timeMs - currentTimeMs) <= 160L }
-        TimelineSelectionType.COMPOSITION -> false
+        TimelineSelectionType.COMPOSITION,
+        TimelineSelectionType.AUDIO -> false
     }
 
     var activeSnapTimeMs by remember { mutableStateOf<Long?>(null) }
 
-    val snapTargets = remember(compositionClips, textLayers, effectClips, currentTimeMs, totalDurationMs) {
+    val snapTargets = remember(
+        compositionClips,
+        textLayers,
+        overlayLayers,
+        audioClips,
+        effectClips,
+        currentTimeMs,
+        totalDurationMs
+    ) {
         buildList {
             add(0L)
             add(totalDurationMs)
             add(currentTimeMs)
-            compositionClips.forEach {
-                add(it.startMs)
-                add(it.endMs)
-            }
-            textLayers.forEach {
-                add(it.startMs)
-                add(it.endMs)
-            }
-            effectClips.forEach {
-                add(it.startMs)
-                add(it.endMs)
-            }
+            compositionClips.forEach { add(it.startMs); add(it.endMs) }
+            textLayers.forEach { add(it.startMs); add(it.endMs) }
+            overlayLayers.forEach { add(it.startMs); add(it.endMs) }
+            audioClips.forEach { add(it.startMs); add(it.endMs) }
+            effectClips.forEach { add(it.startMs); add(it.endMs) }
         }
     }
 
@@ -182,6 +215,10 @@ fun StudioTimelineSection(
                         "${stringResource(R.string.timeline_track_text)}: ${activeTextLayer.text}"
                     TimelineSelectionType.COMPOSITION ->
                         "${stringResource(R.string.timeline_track_main)}: ${activeCompClip.label}"
+                    TimelineSelectionType.OVERLAY ->
+                        "${stringResource(R.string.timeline_track_overlay)}: ${activeOverlayLayer?.name ?: "-"}"
+                    TimelineSelectionType.AUDIO ->
+                        "${stringResource(R.string.timeline_track_audio)}: ${activeAudioClip?.title ?: "-"}"
                     TimelineSelectionType.EFFECT ->
                         "${stringResource(R.string.timeline_track_effect)}: ${activeEffectClip?.effect?.displayName ?: "-"}"
                 },
@@ -201,24 +238,34 @@ fun StudioTimelineSection(
                 }
             )
 
-            // Center-playhead precision ruler + multi-track canvas
+            // Playhead starts at left (originX) then scrolls following playback
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(132.dp)
+                    .height(142.dp)
                     .background(Color(0xFF07080D))
                     .clipToBounds()
             ) {
                 val density = LocalDensity.current
                 val viewportWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-                val centerX = viewportWidthPx * 0.5f
                 val pxPerSecPx = with(density) { (56.dp * timelineZoom).toPx() }.coerceAtLeast(16f)
+                val originX = with(density) { 52.dp.toPx() }
+                val rightMarginPx = with(density) { 24.dp.toPx() }
+                val followPivotX = maxOf(originX, viewportWidthPx * 0.5f)
+                val totalDurationPx = (totalDurationMs / 1000f) * pxPerSecPx
+                val maxScrollPx = (originX + totalDurationPx + rightMarginPx - viewportWidthPx)
+                    .coerceAtLeast(0f)
+                val currentXOffset = (currentTimeMs / 1000f) * pxPerSecPx
+                val scrollPx = (originX + currentXOffset - followPivotX).coerceIn(0f, maxScrollPx)
+                val timelineStartX = originX - scrollPx
+                val playheadX = timelineStartX + currentXOffset
                 val snapThresholdMs = ((10.dp.value * density.density / pxPerSecPx) * 1000f)
                     .toLong()
                     .coerceIn(70L, 260L)
 
                 val latestTimeMs by rememberUpdatedState(currentTimeMs)
                 val latestZoom by rememberUpdatedState(timelineZoom)
+                val latestTimelineStartX by rememberUpdatedState(timelineStartX)
                 val textMeasurer = rememberTextMeasurer()
 
                 Box(
@@ -272,17 +319,16 @@ fun StudioTimelineSection(
                         }
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        // Precision Time Ruler
                         TimelineRuler(
-                            currentTimeMs = currentTimeMs,
                             totalDurationMs = totalDurationMs,
-                            centerX = centerX,
+                            timelineStartX = timelineStartX,
+                            latestTimelineStartX = latestTimelineStartX,
                             pxPerSecPx = pxPerSecPx,
                             timelineZoom = timelineZoom,
-                            textMeasurer = textMeasurer
+                            textMeasurer = textMeasurer,
+                            onScrubTo = onScrubTo
                         )
 
-                        // Scrollable Multi-Track Lanes
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -291,12 +337,15 @@ fun StudioTimelineSection(
                                 .padding(vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            // Track 1: Main Composition Track
+                            // Track 1: Main Composition Track + Split Transition Junction Buttons
+                            val sortedComps = remember(compositionClips) {
+                                compositionClips.sortedBy { it.startMs }
+                            }
                             TimelineTrackLane(
                                 label = stringResource(R.string.timeline_track_main),
                                 laneHeightDp = 36f
                             ) {
-                                compositionClips.forEach { clip ->
+                                sortedComps.forEach { clip ->
                                     val isSelected = selectionType == TimelineSelectionType.COMPOSITION &&
                                         clip.id == selectedCompositionClipId
                                     TimelineClipBar(
@@ -306,7 +355,7 @@ fun StudioTimelineSection(
                                         endMs = clip.endMs,
                                         totalDurationMs = totalDurationMs,
                                         currentTimeMs = currentTimeMs,
-                                        centerX = centerX,
+                                        timelineStartX = timelineStartX,
                                         pxPerSecPx = pxPerSecPx,
                                         selected = isSelected,
                                         barColor = Color(clip.accentArgb),
@@ -330,6 +379,40 @@ fun StudioTimelineSection(
                                         }
                                     )
                                 }
+
+                                // Transition badges on cut junctions between adjacent composition clips
+                                for (i in 0 until sortedComps.lastIndex) {
+                                    val left = sortedComps[i]
+                                    val right = sortedComps[i + 1]
+                                    if (abs(left.endMs - right.startMs) <= 120L) {
+                                        val jxPx = timelineStartX + (left.endMs / 1000f) * pxPerSecPx
+                                        val hasTrans = left.transitionOut != ClipTransitionType.NONE
+                                        val halfButtonPx = with(density) { 12.dp.toPx() }
+                                        Box(
+                                            modifier = Modifier
+                                                .offset { IntOffset((jxPx - halfButtonPx).roundToInt(), 0) }
+                                                .size(24.dp)
+                                                .align(Alignment.CenterStart)
+                                                .clip(CircleShape)
+                                                .background(if (hasTrans) MotionCoral else StudioSurfaceElevated)
+                                                .border(
+                                                    1.2.dp,
+                                                    if (hasTrans) Color.White else ElectricCyan.copy(alpha = 0.7f),
+                                                    CircleShape
+                                                )
+                                                .clickable { onOpenTransition(left.id) }
+                                                .testTag("transition_badge_${left.id}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (hasTrans) Icons.Rounded.AutoFixHigh else Icons.Rounded.SwapHoriz,
+                                                contentDescription = stringResource(R.string.cd_add_transition),
+                                                tint = if (hasTrans) Color.White else ElectricCyan,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             // Track 2+: Text Layer Tracks
@@ -347,7 +430,7 @@ fun StudioTimelineSection(
                                         endMs = layer.endMs,
                                         totalDurationMs = totalDurationMs,
                                         currentTimeMs = currentTimeMs,
-                                        centerX = centerX,
+                                        timelineStartX = timelineStartX,
                                         pxPerSecPx = pxPerSecPx,
                                         selected = isSelected,
                                         barColor = ElectricCyan,
@@ -358,12 +441,7 @@ fun StudioTimelineSection(
                                         onSnapIndicator = { activeSnapTimeMs = it },
                                         onSelect = { onSelectTextLayer(layer.id) },
                                         onLiveRangeChange = { s, e ->
-                                            onUpdateClipLive(
-                                                TimelineSelectionType.TEXT,
-                                                layer.id,
-                                                s,
-                                                e
-                                            )
+                                            onUpdateClipLive(TimelineSelectionType.TEXT, layer.id, s, e)
                                         },
                                         onCommitChange = {
                                             activeSnapTimeMs = null
@@ -373,7 +451,43 @@ fun StudioTimelineSection(
                                 }
                             }
 
-                            // Track 3+: Effect Track Lanes
+                            // Track 3+: Overlay Tracks (stickers & imported photos)
+                            overlayLayers.forEach { ov ->
+                                val isSelected = selectionType == TimelineSelectionType.OVERLAY &&
+                                    ov.id == activeOverlayLayer?.id
+                                TimelineTrackLane(
+                                    label = stringResource(R.string.timeline_track_overlay),
+                                    laneHeightDp = 32f
+                                ) {
+                                    TimelineClipBar(
+                                        id = ov.id,
+                                        title = ov.name,
+                                        startMs = ov.startMs,
+                                        endMs = ov.endMs,
+                                        totalDurationMs = totalDurationMs,
+                                        currentTimeMs = currentTimeMs,
+                                        timelineStartX = timelineStartX,
+                                        pxPerSecPx = pxPerSecPx,
+                                        selected = isSelected,
+                                        barColor = Color(0xFFFF9F1C),
+                                        keyframeTimesMs = ov.keyframes.map { it.timeMs },
+                                        isCompositionWaveform = false,
+                                        snapTargets = snapTargets,
+                                        snapThresholdMs = snapThresholdMs,
+                                        onSnapIndicator = { activeSnapTimeMs = it },
+                                        onSelect = { onSelectOverlayLayer(ov.id) },
+                                        onLiveRangeChange = { s, e ->
+                                            onUpdateClipLive(TimelineSelectionType.OVERLAY, ov.id, s, e)
+                                        },
+                                        onCommitChange = {
+                                            activeSnapTimeMs = null
+                                            onCommitClipChange()
+                                        }
+                                    )
+                                }
+                            }
+
+                            // Track 4+: Effect Track Lanes
                             effectClips.forEach { fxClip ->
                                 val isSelected = selectionType == TimelineSelectionType.EFFECT &&
                                     fxClip.id == activeEffectClip?.id
@@ -393,7 +507,7 @@ fun StudioTimelineSection(
                                         endMs = fxClip.endMs,
                                         totalDurationMs = totalDurationMs,
                                         currentTimeMs = currentTimeMs,
-                                        centerX = centerX,
+                                        timelineStartX = timelineStartX,
                                         pxPerSecPx = pxPerSecPx,
                                         selected = isSelected,
                                         barColor = Color(0xFFA855F7),
@@ -404,12 +518,43 @@ fun StudioTimelineSection(
                                         onSnapIndicator = { activeSnapTimeMs = it },
                                         onSelect = { onSelectEffectClip(fxClip.id) },
                                         onLiveRangeChange = { s, e ->
-                                            onUpdateClipLive(
-                                                TimelineSelectionType.EFFECT,
-                                                fxClip.id,
-                                                s,
-                                                e
-                                            )
+                                            onUpdateClipLive(TimelineSelectionType.EFFECT, fxClip.id, s, e)
+                                        },
+                                        onCommitChange = {
+                                            activeSnapTimeMs = null
+                                            onCommitClipChange()
+                                        }
+                                    )
+                                }
+                            }
+
+                            // Track 5+: Audio Track Lanes
+                            audioClips.forEach { aud ->
+                                val isSelected = selectionType == TimelineSelectionType.AUDIO &&
+                                    aud.id == activeAudioClip?.id
+                                TimelineTrackLane(
+                                    label = stringResource(R.string.timeline_track_audio),
+                                    laneHeightDp = 32f
+                                ) {
+                                    TimelineClipBar(
+                                        id = aud.id,
+                                        title = if (aud.muted) "${aud.title} (Mute)" else aud.title,
+                                        startMs = aud.startMs,
+                                        endMs = aud.endMs,
+                                        totalDurationMs = totalDurationMs,
+                                        currentTimeMs = currentTimeMs,
+                                        timelineStartX = timelineStartX,
+                                        pxPerSecPx = pxPerSecPx,
+                                        selected = isSelected,
+                                        barColor = RenderGreen,
+                                        keyframeTimesMs = emptyList(),
+                                        isCompositionWaveform = true,
+                                        snapTargets = snapTargets,
+                                        snapThresholdMs = snapThresholdMs,
+                                        onSnapIndicator = { activeSnapTimeMs = it },
+                                        onSelect = { onSelectAudioClip(aud.id) },
+                                        onLiveRangeChange = { s, e ->
+                                            onUpdateClipLive(TimelineSelectionType.AUDIO, aud.id, s, e)
                                         },
                                         onCommitChange = {
                                             activeSnapTimeMs = null
@@ -421,11 +566,11 @@ fun StudioTimelineSection(
                         }
                     }
 
-                    // Magnetic Snap Guide + Fixed Center Playhead Overlay
+                    // Magnetic Snap Guide + Playhead Overlay
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val snapMs = activeSnapTimeMs
                         if (snapMs != null) {
-                            val snapX = centerX + ((snapMs - currentTimeMs) / 1000f) * pxPerSecPx
+                            val snapX = timelineStartX + (snapMs / 1000f) * pxPerSecPx
                             drawLine(
                                 color = Color(0xFFFFD166),
                                 start = Offset(snapX, 0f),
@@ -435,20 +580,19 @@ fun StudioTimelineSection(
                             )
                         }
 
-                        // Fixed Center Playhead Needle
                         drawLine(
                             color = Color.White,
-                            start = Offset(centerX, 10.dp.toPx()),
-                            end = Offset(centerX, size.height),
+                            start = Offset(playheadX, 10.dp.toPx()),
+                            end = Offset(playheadX, size.height),
                             strokeWidth = 2.dp.toPx()
                         )
                         val headHalf = 5.5.dp.toPx()
                         val headPath = Path().apply {
-                            moveTo(centerX - headHalf, 0f)
-                            lineTo(centerX + headHalf, 0f)
-                            lineTo(centerX + headHalf, 7.dp.toPx())
-                            lineTo(centerX, 13.dp.toPx())
-                            lineTo(centerX - headHalf, 7.dp.toPx())
+                            moveTo(playheadX - headHalf, 0f)
+                            lineTo(playheadX + headHalf, 0f)
+                            lineTo(playheadX + headHalf, 7.dp.toPx())
+                            lineTo(playheadX, 13.dp.toPx())
+                            lineTo(playheadX - headHalf, 7.dp.toPx())
                             close()
                         }
                         drawPath(path = headPath, color = ElectricCyan)
@@ -491,7 +635,6 @@ private fun TimelineActionToolbar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Split ("Bagi") Button
             Surface(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
@@ -525,7 +668,6 @@ private fun TimelineActionToolbar(
                 }
             }
 
-            // Keyframe Diamond Button
             Surface(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
@@ -578,7 +720,6 @@ private fun TimelineActionToolbar(
                 }
             }
 
-            // Zoom Pill
             Surface(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
@@ -617,12 +758,13 @@ private fun TimelineActionToolbar(
 
 @Composable
 private fun TimelineRuler(
-    currentTimeMs: Long,
     totalDurationMs: Long,
-    centerX: Float,
+    timelineStartX: Float,
+    latestTimelineStartX: Float,
     pxPerSecPx: Float,
     timelineZoom: Float,
-    textMeasurer: TextMeasurer
+    textMeasurer: TextMeasurer,
+    onScrubTo: (Long) -> Unit
 ) {
     val labelStyle = TextStyle(
         fontFamily = JetBrainsMonoFontFamily,
@@ -635,12 +777,37 @@ private fun TimelineRuler(
             .fillMaxWidth()
             .height(24.dp)
             .background(Color(0xFF0D0F18))
+            .pointerInput(pxPerSecPx, totalDurationMs) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    var curMs = (((down.position.x - latestTimelineStartX) / pxPerSecPx) * 1000f)
+                        .roundToLong()
+                        .coerceIn(0L, totalDurationMs)
+                    onScrubTo(curMs)
+                    var prevX = down.position.x
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        if (change.positionChanged()) {
+                            val dx = change.position.x - prevX
+                            prevX = change.position.x
+                            change.consume()
+                            curMs = (curMs + ((dx / pxPerSecPx) * 1000f).roundToLong())
+                                .coerceIn(0L, totalDurationMs)
+                            onScrubTo(curMs)
+                        }
+                    }
+                }
+            }
     ) {
         val majorStepMs = if (timelineZoom >= 2.0f) 500L else 1000L
         val minorStepMs = majorStepMs / 5L
         var t = 0L
         while (t <= totalDurationMs) {
-            val x = centerX + ((t - currentTimeMs) / 1000f) * pxPerSecPx
+            val x = timelineStartX + (t / 1000f) * pxPerSecPx
             if (x in -40f..(size.width + 40f)) {
                 val isMajor = t % majorStepMs == 0L
                 val tickH = if (isMajor) 8.dp.toPx() else 4.dp.toPx()
@@ -678,14 +845,13 @@ private fun TimelineRuler(
 private fun TimelineTrackLane(
     label: String,
     laneHeightDp: Float,
-    content: @Composable () -> Unit
+    content: @Composable BoxScope.() -> Unit
 ) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(laneHeightDp.dp)
     ) {
-        // Subtle lane track background
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -694,7 +860,6 @@ private fun TimelineTrackLane(
 
         content()
 
-        // Left floating track type tag
         Surface(
             modifier = Modifier
                 .align(Alignment.CenterStart)
@@ -721,7 +886,7 @@ private fun TimelineClipBar(
     endMs: Long,
     totalDurationMs: Long,
     currentTimeMs: Long,
-    centerX: Float,
+    timelineStartX: Float,
     pxPerSecPx: Float,
     selected: Boolean,
     barColor: Color,
@@ -735,7 +900,7 @@ private fun TimelineClipBar(
     onCommitChange: () -> Unit
 ) {
     val density = LocalDensity.current
-    val xStartPx = centerX + ((startMs - currentTimeMs) / 1000f) * pxPerSecPx
+    val xStartPx = timelineStartX + (startMs / 1000f) * pxPerSecPx
     val widthPx = (((endMs - startMs) / 1000f) * pxPerSecPx).coerceAtLeast(with(density) { 26.dp.toPx() })
     val widthDp = with(density) { widthPx.toDp() }
 
@@ -824,7 +989,6 @@ private fun TimelineClipBar(
             }
         }
 
-        // Clip title
         Text(
             text = title,
             modifier = Modifier
@@ -839,7 +1003,6 @@ private fun TimelineClipBar(
             overflow = TextOverflow.Ellipsis
         )
 
-        // Keyframe diamonds rendered right on the track bar
         if (keyframeTimesMs.isNotEmpty() && endMs > startMs) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val clipSpan = (endMs - startMs).toFloat()
@@ -864,7 +1027,6 @@ private fun TimelineClipBar(
             }
         }
 
-        // Left & Right Trim Handles when selected
         if (selected) {
             TrimHandle(
                 isLeft = true,

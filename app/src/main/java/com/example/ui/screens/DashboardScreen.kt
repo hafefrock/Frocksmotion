@@ -26,18 +26,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesomeMotion
 import androidx.compose.material.icons.rounded.Crop169
 import androidx.compose.material.icons.rounded.CropPortrait
 import androidx.compose.material.icons.rounded.CropSquare
+import androidx.compose.material.icons.rounded.DataObject
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,11 +56,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.studio.AspectRatioPreset
+import com.example.studio.DraftProjectSummary
 import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.MotionCoral
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioIndigo
@@ -65,10 +74,16 @@ import com.example.ui.theme.SyneFontFamily
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import java.util.Locale
 
 @Composable
 fun DashboardScreen(
+    draftProjects: List<DraftProjectSummary> = emptyList(),
     onOpenStudio: (AspectRatioPreset?) -> Unit,
+    onNewProject: (AspectRatioPreset?) -> Unit = onOpenStudio,
+    onOpenDraft: (String) -> Unit = {},
+    onDeleteDraft: (String) -> Unit = {},
+    onOpenAiBridge: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -84,7 +99,6 @@ fun DashboardScreen(
                 )
             )
     ) {
-        // Subtle atmospheric studio glow at the top
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -114,7 +128,6 @@ fun DashboardScreen(
                     .fillMaxWidth()
                     .widthIn(max = 600.dp)
             ) {
-                // Top Brand Header: FROCKSMOTION in bold, stylish typography
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -157,7 +170,6 @@ fun DashboardScreen(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Accent motion divider bar
                 Box(
                     modifier = Modifier
                         .width(88.dp)
@@ -178,9 +190,8 @@ fun DashboardScreen(
                     color = TextSecondary
                 )
 
-                Spacer(modifier = Modifier.height(28.dp))
+                Spacer(modifier = Modifier.height(24.dp))
 
-                // Primary Hero Card: Buka Studio
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -204,7 +215,7 @@ fun DashboardScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(190.dp)
+                                .height(176.dp)
                         ) {
                             Image(
                                 painter = painterResource(id = R.drawable.img_studio_hero_1797148789322),
@@ -226,7 +237,6 @@ fun DashboardScreen(
                                     )
                             )
 
-                            // Studio engine pill inside hero banner
                             Surface(
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
@@ -254,11 +264,10 @@ fun DashboardScreen(
                                 }
                             }
 
-                            // Center play emblem preview
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.Center)
-                                    .size(60.dp)
+                                    .size(58.dp)
                                     .clip(CircleShape)
                                     .background(ElectricCyan.copy(alpha = 0.16f))
                                     .border(1.5.dp, ElectricCyan, CircleShape),
@@ -268,7 +277,7 @@ fun DashboardScreen(
                                     imageVector = Icons.Rounded.PlayArrow,
                                     contentDescription = null,
                                     tint = ElectricCyan,
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(30.dp)
                                 )
                             }
                         }
@@ -276,7 +285,7 @@ fun DashboardScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 20.dp)
+                                .padding(horizontal = 20.dp, vertical = 18.dp)
                         ) {
                             Text(
                                 text = stringResource(R.string.dashboard_open_studio_subtitle),
@@ -284,48 +293,82 @@ fun DashboardScreen(
                                 color = TextSecondary
                             )
 
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
 
-                            Button(
-                                onClick = { onOpenStudio(null) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(54.dp)
-                                    .testTag("open_studio_button"),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = ElectricCyan,
-                                    contentColor = StudioObsidian
-                                ),
-                                contentPadding = PaddingValues(horizontal = 20.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text(
-                                    text = stringResource(R.string.action_open_studio),
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.Bold
+                                Button(
+                                    onClick = { onOpenStudio(null) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(52.dp)
+                                        .testTag("open_studio_button"),
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ElectricCyan,
+                                        contentColor = StudioObsidian
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 16.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.action_open_studio),
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     )
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+
+                                Surface(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .height(52.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable { onNewProject(null) }
+                                        .testTag("new_project_button"),
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = StudioSurfaceElevated,
+                                    border = BorderStroke(1.dp, StudioBorder)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = stringResource(R.string.dashboard_new_project),
+                                            tint = ElectricCyan,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = "Baru",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = TextPrimary
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(28.dp))
+                Spacer(modifier = Modifier.height(24.dp))
 
-                // Quick Ratio Presets that launch Studio directly with that aspect ratio
                 Text(
                     text = stringResource(R.string.dashboard_quick_ratios_title),
                     style = MaterialTheme.typography.labelLarge,
                     color = TextSecondary
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -334,28 +377,171 @@ fun DashboardScreen(
                     QuickRatioChip(
                         preset = AspectRatioPreset.LANDSCAPE_16_9,
                         icon = Icons.Rounded.Crop169,
-                        onClick = { onOpenStudio(AspectRatioPreset.LANDSCAPE_16_9) },
+                        onClick = { onNewProject(AspectRatioPreset.LANDSCAPE_16_9) },
                         modifier = Modifier.weight(1f)
                     )
                     QuickRatioChip(
                         preset = AspectRatioPreset.PORTRAIT_9_16,
                         icon = Icons.Rounded.CropPortrait,
-                        onClick = { onOpenStudio(AspectRatioPreset.PORTRAIT_9_16) },
+                        onClick = { onNewProject(AspectRatioPreset.PORTRAIT_9_16) },
                         modifier = Modifier.weight(1f)
                     )
                     QuickRatioChip(
                         preset = AspectRatioPreset.SQUARE_1_1,
                         icon = Icons.Rounded.CropSquare,
-                        onClick = { onOpenStudio(AspectRatioPreset.SQUARE_1_1) },
+                        onClick = { onNewProject(AspectRatioPreset.SQUARE_1_1) },
                         modifier = Modifier.weight(1f)
                     )
                     QuickRatioChip(
                         preset = AspectRatioPreset.CINEMATIC,
                         icon = Icons.Rounded.Movie,
-                        onClick = { onOpenStudio(AspectRatioPreset.CINEMATIC) },
+                        onClick = { onNewProject(AspectRatioPreset.CINEMATIC) },
                         modifier = Modifier.weight(1f)
                     )
                 }
+
+                Spacer(modifier = Modifier.height(22.dp))
+
+                AiDirectorBridgeCard(onClick = onOpenAiBridge)
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                // Saved Room Draft Projects Section
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = null,
+                            tint = ElectricCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.dashboard_drafts_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TextSecondary
+                        )
+                    }
+                    if (draftProjects.isNotEmpty()) {
+                        Text(
+                            text = "${draftProjects.size}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = ElectricCyan
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (draftProjects.isEmpty()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = StudioSurfaceElevated.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, StudioBorder.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = stringResource(R.string.dashboard_drafts_empty),
+                            modifier = Modifier.padding(16.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        draftProjects.forEach { draft ->
+                            DraftProjectCard(
+                                draft = draft,
+                                onOpen = { onOpenDraft(draft.id) },
+                                onDelete = { onDeleteDraft(draft.id) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DraftProjectCard(
+    draft: DraftProjectSummary,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val totalSec = (draft.durationMs / 1000L).coerceAtLeast(1L)
+    val durationText = String.format(Locale.US, "%02d:%02d", totalSec / 60L, totalSec % 60L)
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onOpen)
+            .testTag("draft_card_${draft.id}"),
+        shape = RoundedCornerShape(16.dp),
+        color = StudioSurfaceElevated,
+        border = BorderStroke(1.dp, StudioBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = ElectricCyan.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f))
+            ) {
+                Text(
+                    text = draft.aspectRatio.shortLabel,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = ElectricCyan
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = draft.title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${draft.layerSummary} • $durationText",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("delete_draft_${draft.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = stringResource(R.string.cd_delete_draft),
+                    tint = MotionCoral
+                )
             }
         }
     }
@@ -406,6 +592,80 @@ private fun QuickRatioChip(
                     maxLines = 1
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AiDirectorBridgeCard(onClick: () -> Unit) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .testTag("dashboard_ai_bridge_card"),
+        shape = RoundedCornerShape(18.dp),
+        color = StudioSurface,
+        border = BorderStroke(
+            width = 1.dp,
+            brush = Brush.horizontalGradient(
+                colors = listOf(
+                    ElectricCyan.copy(alpha = 0.55f),
+                    StudioIndigo.copy(alpha = 0.55f)
+                )
+            )
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = ElectricCyan.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f))
+            ) {
+                Box(
+                    modifier = Modifier.size(42.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DataObject,
+                        contentDescription = stringResource(R.string.ai_bridge_dashboard_title),
+                        tint = ElectricCyan,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.ai_bridge_dashboard_title),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = stringResource(R.string.ai_bridge_dashboard_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                contentDescription = null,
+                tint = ElectricCyan,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }
